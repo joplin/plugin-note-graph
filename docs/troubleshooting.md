@@ -8,8 +8,10 @@ notes**, or **Needs attention**. Press it to open **Graph status**. It says
 whether your notes have loaded, how many notes have AI data, how many
 connections have an explanation, and lists the latest problems with their time.
 Where something can be retried, it has a button: **Load again**, **Run again**,
-or **Explain … more**. The button's dot turns orange when something needs a
-look, or a problem happened since you last opened it.
+or **Explain N more**, where N is how many connections the next round will label
+(at most 200). The button's dot turns orange when something needs a look, or a
+problem happened since you last opened it. **Graph status** keeps the latest 20
+problems; you can clear them from there.
 
 ## "AI analysis unavailable - showing structural graph"
 
@@ -39,7 +41,7 @@ simply the expected result. See [Settings reference](settings.md).
 
 - Check the **similarity threshold** setting; 70% is the default and can be
   lowered to surface more edges. The threshold is a *percentile* cutoff: it
-  keeps the strongest (100 − value)% of candidate pairs, ranked by how much
+  keeps the strongest (100 - value)% of candidate pairs, ranked by how much
   closer two notes are than each usually is to its nearest notes. Two notes
   also have to be among each other's 10 closest notes, so a note can have no
   semantic edges when nothing is clearly close to it.
@@ -66,7 +68,7 @@ console (**Help -> Toggle Development Tools**) for an error logged by
 Confirm both **Enable AI-based semantic analysis** and **Enable LLM
 analysis** are on; Pass B has nothing to label without semantic edges from
 Pass A. A batch that fails every retry attempt is simply left unlabeled for
-that run rather than blocking the rest of the graph; press **Explain … more**
+that run rather than blocking the rest of the graph; press **Explain N more**
 in **Graph status**, or tick **Retry AI labels**, to ask again. See [LLM
 enrichment](llm-enrichment.md#retrying-missing-labels). The developer
 console's `LLM enrichment:` log lines say exactly which batch failed and

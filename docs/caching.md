@@ -1,9 +1,10 @@
 # Caching
 
-The plugin persists two things to disk so it doesn't have to re-fetch or
-re-embed everything on every panel open: embedding vectors, and the last
-built graph plus sync cursors. Both live in Joplin's per-plugin data
-directory (`joplin.plugins.dataDir()`), as separate SQLite files.
+The plugin persists its work to disk so it doesn't have to re-fetch, re-embed
+or re-label everything on every panel open: embedding vectors in one SQLite
+file, and the last built graph, its layouts, the Pass B labels and the sync
+cursors in another. Both live in Joplin's per-plugin data directory
+(`joplin.plugins.dataDir()`).
 
 ## Why SQLite, and how it's accessed
 
@@ -15,7 +16,7 @@ that callback-based driver: it owns the connection and runs the schema's
 `CREATE TABLE IF NOT EXISTS` statements on open, and exposes `run()` and
 `all()`. Query logic itself lives in the repository classes, not in this
 wrapper. Each database has one shared connection for the life of the plugin, with
-a busy timeout so concurrent writes wait instead of failing.
+a 5-second busy timeout so concurrent writes wait instead of failing.
 
 Schema changes are migrations: statements applied in order, once each, tracked
 with SQLite's `user_version`. Only ever add to the end of a migration list. Each
@@ -84,6 +85,14 @@ CREATE TABLE IF NOT EXISTS sync_state (
     embeddings_model TEXT   -- added by a migration
 );
 
+CREATE TABLE IF NOT EXISTS enrichment_cache (
+    kind TEXT NOT NULL,          -- 'node' or 'edge'
+    id TEXT NOT NULL,            -- note ID, or edge ID
+    updated_time INTEGER NOT NULL,
+    enrichment_json TEXT NOT NULL,
+    PRIMARY KEY (kind, id)
+);
+
 CREATE TABLE IF NOT EXISTS layout_cache (
     layout_key TEXT PRIMARY KEY,
     positions_json TEXT NOT NULL
@@ -91,21 +100,25 @@ CREATE TABLE IF NOT EXISTS layout_cache (
 ```
 
 Managed by `GraphCacheRepository` (`src/data/Database/GraphCacheRepository.ts`).
-Both tables are single-row (`CHECK (id = 1)`), upserted with
+`graph_cache` and `sync_state` are single-row (`CHECK (id = 1)`), upserted with
 `ON CONFLICT(id) DO UPDATE`, since the plugin only ever needs "the current
-state," not history.
+state," not history. `enrichment_cache` and `layout_cache` hold one row per
+label and per saved layout.
 
 - `graph_cache` holds the last successfully built `GraphData` plus the note
   list it was built from, serialized as JSON. Note bodies are kept only as
-  600-character excerpts. Writes wait three seconds and save only the latest graph,
-  so a burst of changes means one write. `AnalysisController` writes
-  this after every successful build (fire-and-forget; a write failure is
-  logged, not propagated), except while the loaded notes are incomplete, so
-  a partial graph can't replace a good cached one, and `index.ts` reads it on panel open to render
-  instantly before a background sync sweep runs. Any Pass B `category` and
+  600-character excerpts. Writes wait three seconds and save only the latest
+  graph, so a burst of changes means one write; an edit that changes only a
+  note's text waits a minute instead, since a note being typed is saved every
+  few seconds. `AnalysisController` writes this after every successful build
+  (fire-and-forget; a write failure is logged, not propagated), except while
+  the loaded notes are incomplete, so a partial graph can't replace a good
+  cached one. `index.ts` reads it on panel open to render instantly before a
+  background sync sweep runs. Any Pass B `category` and
   `relationshipLabel` fields on that graph ride along in the same JSON, and
   `AnalysisController` reseeds `LLMEnricher`'s in-memory cache from them on
   load; see [LLM enrichment](llm-enrichment.md).
+- `enrichment_cache` is described under [Label cache](#label-cache) below.
 - `layout_cache` holds computed node positions for each notebook's main view, keyed by
   view, layout and grouping, so reopening a graph needs no new layout. Only the 30 most
   recently saved are kept. See [Large vaults](large-vaults.md).
@@ -119,3 +132,37 @@ state," not history.
 Graph-cache and sync-state writes go through the same kind of serialized
 write queue as the vector cache, for the same reason: SQLite transactions
 live on one shared connection.
+
+### Label cache
+
+`enrichment_cache` keeps every Pass B result on its own, so labels survive a
+restart even when the graph is rebuilt from scratch rather than loaded from
+`graph_cache`. A `node` row holds a note's category, keyed by note ID; an
+`edge` row holds a relationship label, keyed by the edge ID
+(`source::target::semantic`). `updated_time` is the note's edit time, or the
+later of the two notes' edit times for an edge, so a label is reused only while
+its notes are unchanged.
+
+- **Written** after each Pass B run, with only the labels new since the last
+  write, in one transaction.
+- **Read** at the start of every full reload (`seedEnrichmentFromStore()`), to
+  seed `LLMEnricher`'s in-memory cache.
+- **Filled once** from `graph_cache` when the table is empty
+  (`migrateCachedEnrichment()`), so labels saved by versions that kept them only
+  inside the cached graph carry over.
+- **Pruned** on each complete whole-vault load: a node row for a deleted note,
+  or an edge row where either note was deleted, is removed.
+
+### Migrations
+
+`note-graph-cache.sqlite` applies these, in order:
+
+1. Add the `embeddings_model` column to `sync_state`, so a sweep can tell that
+   Joplin's embedding model changed.
+2. Drop the old `scope_state` table. The scope is now a plugin setting.
+3. Clear `graph_cache`.
+4. Clear `layout_cache`.
+
+Migrations 2 to 4 date from when the graph began to hold the whole vault and
+record each note's notebook. A graph cached by an older version may cover only
+one notebook and lacks that, so it can't be reused.

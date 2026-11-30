@@ -31,9 +31,11 @@ embedding chunks; `poolAndNormalize()` averages a note's chunk vectors into
 one and L2-normalizes it, so downstream cosine similarity is a plain dot
 product. If the embedding model changes mid-fetch (a user changed the AI
 model in Joplin settings while a fetch was in flight), pagination restarts
-from scratch, up to 3 times, before giving up. A page fetch that fails is
-attempted up to 3 times, 1 second apart. Cancellation is checked only
-between pages, so a cancelled fetch returns whatever it collected so far.
+from scratch, up to 3 times, before giving up. A page fetch that fails gets
+up to 3 attempts, 1 second and then 2 seconds apart; so does the
+`getIndexStatus()` check made before each batch of notes. Cancellation is
+checked only between pages, so a cancelled fetch returns whatever it
+collected so far, and those partial vectors are not saved to the cache.
 
 **Important implementation detail:** `joplin.ai` is exposed to plugins
 through Joplin's RPC proxy bridge. Checking whether a *method* exists with
@@ -72,7 +74,7 @@ pairs that already passed.
 
 ### 1. Raw scores
 
-- **Vaults of 300 notes or fewer** (`LARGE_VAULT_THRESHOLD`): plain O(n²)
+- **Vaults of 300 notes or fewer** (`LARGE_VAULT_THRESHOLD`): plain O(n^2)
   pairwise cosine similarity (dot product of the L2-normalized vectors).
 - **Larger vaults**: only each note's 20 nearest neighbours are candidates, found
   by `KnnIndex` (`src/services/similarity/KnnIndex.ts`). It holds every vector in one
@@ -80,7 +82,8 @@ pairs that already passed.
   `joplin.ai.getEmbeddings()`. A full build takes about 20 seconds at 10,000 notes,
   in small slices that yield regularly and can be cancelled, in the plugin's own
   window. The index stays in memory between runs and only recomputes what changed, so
-  updating one note costs one row of comparisons.
+  updating one note costs one row of comparisons. When more than 20% of notes
+  changed, it rebuilds everything instead, which is cheaper at that point.
 
   This replaced one `joplin.ai.search()` call per note. Those calls return the top
   chunks without excluding the query note's own, so a note of about 16 KB or more got
@@ -110,7 +113,7 @@ about the same thing, stops being linked to all of them.
 ### 4. Percentile cutoff, on locally scaled scores
 
 Each pair is scored by how much closer the two notes are than each of them
-usually is to its neighbourhood: `2 × score − typical(a) − typical(b)`, where
+usually is to its neighbourhood: `2 * score - typical(a) - typical(b)`, where
 `typical` is a note's mean score to its neighbourhood (local scaling, as in
 self-tuning spectral clustering and CSLS). The cutoff then keeps the top
 `(1 - threshold)` fraction of pairs by that score: the strongest 30% at the

@@ -54,6 +54,14 @@ in place of the real `api` module via `jest.config.js`'s
 `moduleNameMapper`; the `api/types` module maps to the real
 `api/types.ts` type declarations (types only, no runtime behavior to mock).
 
+Two golden tests, `AnalysisController.golden.test.ts` and
+`graph/GraphPipeline.golden.test.ts`, build graphs end to end from small, fixed
+sets of notes and compare each with a saved Jest snapshot in the neighboring
+`__snapshots__` folder. The first goes through `AnalysisController`, including
+embedding and Pass B labeling. A change that alters the graph on purpose needs the snapshots updated
+with `npx jest -u`; check the snapshot diff before committing it, since it's
+the record of what changed.
+
 To test at scale, with the real panel in a browser or in real Joplin, see [Large
 vaults](large-vaults.md#testing-at-scale).
 
@@ -78,20 +86,23 @@ src/
         Database/                SQLite-backed caches.
     services/
         AnalysisController.ts    Orchestrates graph building.
+        NoteLoader.ts            Loads every note with its links and tags, and reports whether the load was complete.
         embeddings/               Embedding provider resolution, fetching, caching.
         similarity/                Similarity scoring and edge creation.
         graph/                     Graph assembly, community detection, centrality, views, layout, diffing.
-        llm/                       Pass B: LLM enrichment (categories, relationship labels).
+        llm/                       Pass B: LLM enrichment (categories, relationship labels), background labeling.
         sync/                       Workspace-event listening and incremental updates.
-        settings/                   Plugin settings registration and access.
+        settings/                   Plugin settings, notebook scope, following the open notebook.
+        status/                     The "Graph status" report, and the logger that records problems for it.
     ui/
         App.ts, components/       Panel HTML shell.
         webview.ts                  Panel and popup lifecycle, and plugin<->webview messaging.
         graph-view.js               Cytoscape client, compiled by webview.webpack.config.js. Never runs a layout.
         graphUpdatePolicy.ts        How the panel applies an update (patch, compare or redraw); unit-tested.
-        setup.js                    Close-button and Escape wiring, copied as-is (no imports to bundle).
+        setup.js                    Notebook menu, dropdowns, "Graph status" view, close button and Escape wiring, copied as-is (no imports to bundle).
         styles/panel.css            Panel styling.
         styles/popup-chrome.css     Hides the popup's empty button bar; loaded into Joplin's window.
+        fonts/                      The bundled Inter font and its license.
     tests/mocks/                Joplin API mock for Jest.
     types/                      Declarations for dependencies that ship none.
     utils/                      Shared helpers.
