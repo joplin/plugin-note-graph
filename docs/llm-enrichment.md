@@ -11,13 +11,17 @@ new edges; it only annotates the ones Pass A produced.
 ## What it adds
 
 - **Categories.** Each note touched by a semantic edge gets a short topic
-  label (for example "Container Gardening"), shown as a badge in the
-  node's hover tooltip.
+  label (for example "Container Gardening"). These are generated and stored,
+  but the panel doesn't currently show them; see [Applying
+  results](#applying-results).
 - **Relationship labels.** Each semantic edge gets a one-line explanation of
   why the two notes are connected (for example "both list watering
   schedules for container plants"), shown when hovering that edge.
 - **A small centrality nudge.** The model can also nudge a note's node size
-  by -2 to +2, on top of the degree-based size from `CentralityScorer`.
+  by -2 to +2, on top of the degree-based size from `CentralityScorer`. Only
+  the category is cached, so the nudge applies to the graph from the run that
+  produced it and is gone after the next rebuild, which recomputes sizes
+  from degree.
 
 Link edges, tag edges, and the semantic edges themselves are entirely
 unaffected. If Pass B is off, never runs, or fails, the graph is exactly
@@ -78,20 +82,29 @@ sees the notes and edges that touch a `semantic` edge.
 before each batch goes to `joplin.ai.chat()` as one request.
 
 **Caching:** two in-memory maps, `nodeCache` and `edgeCache`, key results
-by note/edge ID plus the `updated_time` they were computed from, so an
-unchanged note or edge is never re-sent to the model. On
-`AnalysisController.loadFromCache()`, this cache is seeded from whatever
-categories and labels are already in the persisted graph cache, so labels
-survive a Joplin restart. `LLMEnricher` itself never touches SQLite; see
-[Caching](caching.md) for where that data lives. If nothing in a run is
-uncached, `enrich()` returns without contacting `joplin.ai` at all.
+by note/edge ID plus the `updated_time` they were computed from (for an
+edge, the later of its two notes' edit times), so an unchanged note or edge
+is never re-sent to the model. Labels survive a Joplin restart because
+`AnalysisController` seeds this cache from the categories and labels in the
+cached graph on `loadFromCache()`, and from the stored label table on a full
+reload (`seedEnrichmentFromStore()`). After each run it takes the new results
+(`takeNewEnrichments()`) and saves them to that table. `LLMEnricher` itself
+never touches SQLite; see [Caching](caching.md#label-cache) for where that
+data lives. If nothing in a run is uncached, `enrich()` returns without
+contacting `joplin.ai` at all.
+
+**Replaying:** when a graph is rebuilt with enrichment on, cached labels are
+applied straight away (`replayCached()`), so a rebuild doesn't drop labels
+while waiting for the next Pass B run.
 
 **Retrying:** each batch gets up to 4 attempts (`MAX_ATTEMPTS_PER_BATCH`),
 1 second apart, on a `chat()` call throwing, an unusable response, or a
-response that fails schema validation. A partial result, where the model
-labeled some but not all relationships in the batch, is accepted as-is. A
-batch that exhausts its attempts contributes nothing, but later batches
-still run.
+response that fails schema validation. A request with no reply within 90
+seconds (`CHAT_TIMEOUT_MS`) counts as a failed attempt, so one hung request
+can't stall labeling. A partial result, where the model labeled some but not
+all relationships in the batch, is accepted as-is. A batch that exhausts its
+attempts contributes nothing and doesn't count against the round's limit of
+200. Later batches still run.
 
 **Cancellation:** before each batch and each retry, `LLMEnricher` checks an
 `isStale()` callback from the caller, wired by `AnalysisController` to its

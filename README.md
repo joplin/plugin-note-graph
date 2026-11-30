@@ -1,11 +1,15 @@
 # Note Graph
 
+![The Note Graph popup open over Joplin](docs/images/preview.png)
+
+## Overview
+
 Note Graph is a [Joplin](https://joplinapp.org) plugin that visualizes your
 notes as an interactive graph. It connects notes by the links and tags you
 already use, and by semantic similarity using Joplin's own built-in AI. This
 way you can see how your notes actually relate to each other, not just how
-they're filed. An optional second stage, LLM enrichment (Pass B), adds topic
-labels and one-line explanations for those connections.
+they're filed. An optional second stage, LLM enrichment (Pass B), adds a
+one-line explanation to each semantic connection.
 
 ## Features
 
@@ -28,12 +32,13 @@ labels and one-line explanations for those connections.
   connections can be widened with a depth slider. Layout runs away from Joplin's UI
   thread, so a large vault doesn't freeze the app.
 - **Local and instant.** Embeddings, labels, and the last built graph are
-  cached in a local SQLite database, so reopening the panel doesn't mean
+  cached in local SQLite databases, so reopening the panel doesn't mean
   waiting again. Nothing is sent anywhere except to Joplin's own AI
   subsystem, and only when semantic analysis or LLM enrichment is on.
 - **A panel built for exploring, not just looking.** Search, a depth slider, a tag
-  filter, focus mode (isolate a note's neighborhood), per-edge-type toggles, zoom, and
-  PNG/SVG/JSON export. It follows Joplin's theme and adapts down to a narrow panel.
+  filter, focus mode (isolate a note's neighborhood), per-edge-type toggles, a
+  minimum-similarity slider, zoom, and PNG/SVG/JSON export. It follows Joplin's theme
+  and adapts down to a narrow panel.
 - **Side panel or popup.** Keep the graph beside your notes, or open it in a large
   popup from the note toolbar when you only need it for a moment.
 
@@ -72,7 +77,7 @@ installing an update.
 Open it from the **Tools** menu: **Show Note Graph**. If your window has no
 room for a side panel, open the graph in a popup instead: press the graph icon
 in the note toolbar, or run **Note Graph Popup** from the Command Palette.
-Close the popup with its ✕ or Escape. The graph builds from
+Close the popup with its close button or Escape. The graph builds from
 your current notes, tags and links; if AI analysis is enabled in the
 plugin's settings, semantic edges are added once your notes are embedded.
 If LLM enrichment is also enabled, relationship labels appear on hover once
@@ -99,7 +104,7 @@ explains how to open the popup:
 | Setting | Default | Effect |
 |---|---|---|
 | Enable AI-based semantic analysis | Off | Adds semantic similarity edges using Joplin AI |
-| Similarity threshold | 70% | Only the strongest (100 − value)% of candidate pairs become edges, ranked by how much closer two notes are than each usually is to its nearest notes. Lower values surface more semantic edges |
+| Similarity threshold | 70% | Only the strongest (100 - value)% of candidate pairs become edges, ranked by how much closer two notes are than each usually is to its nearest notes. Lower values surface more semantic edges |
 | Max semantic edges per note | 5 | Caps how many semantic connections each note keeps |
 | Enable LLM analysis | Off | Adds Pass B relationship explanations |
 | Retry AI embedding | Off | One-shot: re-runs AI-based semantic analysis, reusing cached embeddings |
@@ -112,10 +117,22 @@ computed, are in [docs/settings.md](docs/settings.md),
 
 ## Documentation
 
-In-depth documentation lives in [`docs/`](docs/README.md): architecture,
-the data pipeline, the similarity engine, the graph model, LLM enrichment
-(Pass B), incremental updates, caching, development setup, and
-troubleshooting.
+In-depth documentation lives in [`docs/`](docs/README.md), which also suggests a
+reading order:
+
+| Document | Covers |
+|---|---|
+| [Architecture](docs/architecture.md) | How the plugin script and the panel fit together, the request flow, and the messages between them |
+| [Data pipeline](docs/data-pipeline.md) | Reading notes, tags and links from the Joplin data API |
+| [Similarity engine](docs/similarity-engine.md) | How semantic edges are scored from embedding vectors |
+| [Graph model](docs/graph-model.md) | Nodes, edges, centrality and community detection |
+| [LLM enrichment](docs/llm-enrichment.md) | Pass B: relationship labels through Joplin AI chat, and what it sends |
+| [Incremental updates](docs/incremental-updates.md) | Keeping the graph live as notes change, without a full rebuild |
+| [Large vaults](docs/large-vaults.md) | Bounded views, layout off the UI thread, and testing at scale |
+| [Caching](docs/caching.md) | The SQLite caches for vectors, the graph, labels and layouts |
+| [Settings](docs/settings.md) | Every setting, and what changing it triggers |
+| [Development](docs/development.md) | Building, testing, formatting and the project layout |
+| [Troubleshooting](docs/troubleshooting.md) | Common problems and what causes them |
 
 ## Development
 
