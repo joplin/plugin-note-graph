@@ -38,7 +38,7 @@ webview message bridge:
 | `src/services/graph` | Builds the graph (nodes, edges, community detection, centrality), and decides what the panel shows: bounded views, positions and patches. |
 | `src/services/llm` | Pass B: batches semantic edges to Joplin AI's chat model and parses category/relationship labels back onto the graph. |
 | `src/services/sync` | Listens to Joplin workspace events and turns them into incremental graph updates. |
-| `src/services/settings` | Registers and reads the plugin's settings. |
+| `src/services/settings` | Registers and reads the plugin's settings, works out which notebooks a view covers, and follows the notebook open in Joplin. |
 | `src/services/status` | What the panel's "Graph status" view shows: the state of each step, in plain words, and the latest problems logged. |
 | `src/services/AnalysisController.ts` | Orchestrates the above into a single graph-building pipeline. |
 | `src/services/NoteLoader.ts` | Loads every note in the vault, and reports whether the load was complete. |
@@ -52,14 +52,19 @@ The **Show Note Graph** command shows the panel first, then calls
 session and otherwise does one of two things:
 
 - **A cached graph exists on disk:** post it immediately, then in the
-  background run a sync-complete sweep and, if labels are missing, an
-  enrichment backfill (see [Incremental updates](incremental-updates.md)
+  background run a sync-complete sweep, check the cached notes against the
+  vault (`reconcileWithVault`), and, if labels are missing, run an enrichment
+  backfill (see [Incremental updates](incremental-updates.md#cache-first-panel-open)
   and [LLM enrichment](llm-enrichment.md)).
-- **Nothing cached:** load notes, show the structural graph
-  (`buildStructural`), then embed and show the semantic graph
+- **Nothing cached:** load the stored labels, load notes, show the structural
+  graph (`buildStructural`), then embed and show the semantic graph
   (`embedAndBuildSemantic`). If LLM enrichment is enabled, a Pass B
   follow-up then labels the semantic edges and posts a patch on top of the
   already-posted graph.
+
+Before either path, labels saved by older versions inside the cached graph are
+copied once into their own table (`migrateCachedEnrichment`); see
+[Caching](caching.md#label-cache).
 
 `ensureGraphLoaded()` is also the target of a callback the panel invokes
 when it polls with no data to show and is visible; a 30-second cooldown
@@ -112,7 +117,7 @@ A few things are different about dialogs:
   opens, so the graph is drawn again from the plugin's data, and zoom and pan
   start over.
 
-A side panel hidden with its ✕ still receives graphs, but its canvas has no
+A side panel hidden with its close button still receives graphs, but its canvas has no
 size while hidden, so any fit made then is wrong. `graph-view.js` fits the
 graph again when the canvas becomes visible. Until Cytoscape has measured the
 new size, it also doesn't move the view to the open note, because that move
@@ -131,8 +136,10 @@ class `index.ts` calls into for building or rebuilding the graph, and
   is still running) discards its result instead of overwriting fresher data;
 - the last `GraphData`;
 - the `LLMEnricher` instance for Pass B, whose in-memory cache it seeds from
-  the persisted graph cache on `loadFromCache()`, so labels already computed
-  in a previous session don't need to be re-requested from the model.
+  the labels in the cached graph on `loadFromCache()` and from the stored
+  label table on a full reload (`seedEnrichmentFromStore()`), so labels
+  already computed in a previous session don't need to be re-requested from
+  the model. New labels are written back to that table as they arrive.
 
 See [Data pipeline](data-pipeline.md) for how notes are loaded and enriched,
 [Similarity engine](similarity-engine.md) for how semantic edges are scored,
@@ -156,6 +163,37 @@ Two SQLite databases live in the plugin's data directory
 - `note-graph-vectors.sqlite`: one row per note's embedding vector, keyed by
   note ID and model ID.
 - `note-graph-cache.sqlite`: the last successfully built graph and its layouts (so
-  reopening the panel is instant), and the sync cursors used for incremental updates.
+  reopening the panel is instant), the Pass B labels, and the sync cursors used for
+  incremental updates.
 
 Details in [Caching](caching.md).
+
+## Messages between the plugin and the panel
+
+`src/ui/webview.ts` is the only module that talks to the panel and the popup. The
+page sends a message with `webviewApi.postMessage()`; the plugin answers through the
+`joplin.views.panels.onMessage` handler, or pushes updates with
+`joplin.views.panels.postMessage()`.
+
+Sent by the page:
+
+| Type | Purpose | Reply |
+|---|---|---|
+| `request-data` | Polls for the current graph, passing the version it already has. | `graph-data`, `no-change` or `no-data`, each with the current progress, notice and view choices. `no-data` also starts a load if the view is visible. |
+| `set-view-choices` | Saves coloring, hidden edge types and minimum similarity, and passes them to every view as `view-choices`. | `{ done: true }` |
+| `node-clicked` | Opens a note. Only a 32-character hexadecimal Joplin ID is accepted, since `openItem` also opens links. | `{ done: true }` |
+| `open-view` | Opens the main view or a note's connections, with a depth. | `{ done: true }`; the view arrives as a graph update. |
+| `set-layout` | Chooses force or hierarchical layout, and whether notes are grouped by community. | `{ done: true }` |
+| `set-tag-filter` | Shows only notes with one tag, or clears the filter. | `{ done: true }` |
+| `search-notes` | Searches every note's title, not only the ones drawn: up to 20 results, titles that start with the query first. | `search-results` |
+| `request-folders` | Lists notebooks for the scope menu. | `folders` |
+| `get-scope-state`, `set-scope` | Reads or saves which notebooks the graph shows. | The scope, or `{ done: true }` |
+| `get-status`, `status-action` | Reads the "Graph status" report, or runs one of its actions (`reload-notes`, `retry-ai`, `retry-labels`, `clear-problems`). | `status-report`, or `{ done: true }` |
+| `cancel-analysis` | Cancels the embedding or labeling run in progress. | `{ done: true }` |
+| `close-note-graph`, `escape-pressed` | Closes the view. `escape-pressed` only closes the popup. | `{ done: true }` |
+
+Pushed by the plugin, to the panel and, while it's open, the popup: `graph-data` (a
+whole view), `graph-patch` (only what changed), `progress` (embedding or labeling
+progress), `status` (a one-line message), `focus-note` (the note open in Joplin) and
+`view-choices`. Every graph carries a version number, so a view that polls with the
+version it already has gets `no-change` instead of the same graph again.

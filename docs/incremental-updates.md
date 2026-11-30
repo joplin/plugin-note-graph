@@ -12,7 +12,7 @@ updates, and editing a note never touches embeddings.
 | Event | Handler |
 |---|---|
 | `joplin.workspace.onNoteChange` | Note created, updated, or deleted -> schedule an upsert or removal |
-| `joplin.workspace.onNoteSelectionChange` | Note(s) newly selected -> schedule an upsert. Covers the case where switching notes reveals a change (e.g. after a sync) that no `onNoteChange` fired for. |
+| `joplin.workspace.onNoteSelectionChange` | Note(s) newly selected, and the note(s) just left -> schedule an upsert. Covers the case where switching notes reveals a change (e.g. after a sync) that no `onNoteChange` fired for. The note just left is checked too, because moving a note to another notebook deselects it, and Joplin only reports changes to the selected note. |
 | `joplin.workspace.onSyncComplete` | A Joplin sync just finished -> run a full sweep for anything missed while the panel wasn't watching |
 
 ## Coalescing
@@ -20,9 +20,11 @@ updates, and editing a note never touches embeddings.
 `IncrementalUpdater` keeps two sets, `pendingUpsertIds` and
 `pendingRemovedIds`. Scheduling an upsert removes that note from the removal
 set (and vice versa), so a note edited and then quickly deleted ends up only
-in the removal set. Every scheduling call resets a 1-second debounce timer
-(`DEFAULT_COALESCE_WINDOW_MS`); rapid-fire edits (typing, or a bulk sync)
-collapse into a single flush once things go quiet.
+in the removal set. The first change scheduled starts a 1-second timer
+(`DEFAULT_COALESCE_WINDOW_MS`), and every change scheduled before it fires
+joins the same flush. The timer isn't restarted by later changes, so a steady
+stream of edits still produces one flush a second rather than waiting for
+things to go quiet.
 
 Flushes themselves run through a promise chain (`flushChain`) so overlapping
 triggers (a debounce firing while a sync-complete sweep is also flushing)
@@ -72,14 +74,17 @@ A background panel can miss workspace events entirely (Joplin only fires
 `onNoteChange` for changes made through the UI it's attached to). To catch
 everything else, `handleSyncComplete()` runs after every Joplin sync:
 
-- **It always** pages through `/events` (capped at 50 pages) from a saved cursor
-  (`EventsRepository`, `GraphCacheRepository.loadEventsCursor`), for the notes that
-  changed or were deleted. The cursor is saved back afterwards, so the next sync
-  only looks at what changed since this one.
-- **If AI analysis is enabled**, it also runs an embedding sweep, described below.
+1. **If AI analysis is enabled**, it runs an embedding sweep, described below.
+2. **It always** pages through `/events` (capped at 50 pages) from a saved cursor
+   (`EventsRepository`, `GraphCacheRepository.loadEventsCursor`), for the notes that
+   changed or were deleted. Only the latest event per note counts. The cursor is
+   saved back afterwards, so the next sync only looks at what changed since this
+   one.
+3. It flushes what it found straight away, without waiting for the timer.
 
 A failed embedding sweep is logged and doesn't affect the rest of the sync. If the
-`/events` sweep throws, `index.ts` falls back to a full reload.
+`/events` sweep or the flush throws, `IncrementalUpdater` falls back to a full
+reload.
 
 ## Embedding sweeps
 
@@ -98,9 +103,13 @@ Joplin has re-embedded since the last sweep:
    notes, saves them, and rebuilds if any really differ. If the fetch fails, the
    notes stay marked for the next attempt.
 
-Sweeps run after each sync, and every three minutes while the panel is visible, so
-people who never sync still get fresh semantic edges. They're limited to one per
-two and a half minutes. New notes get their first vector the same way.
+Sweeps run after each sync, after a semantic build that used AI, and every three
+minutes while the panel or popup is visible, so people who never sync still get
+fresh semantic edges. They're limited to one per two and a half minutes
+(`EMBEDDINGS_SWEEP_MIN_INTERVAL_MS`), and never two at once. New notes get their
+first vector the same way. While a semantic build is in progress, or after the
+user cancelled embedding and until they start it again, a sweep only marks
+notes: their new vectors are fetched by a later sweep.
 
 The first sweep over a large index can't tell what changed, so it only marks notes
 with no vector yet and notes whose stored vector is older than the note
@@ -114,21 +123,26 @@ changes, the sweep starts over and a full reload follows.
 
 When the panel is opened and a cached graph exists on disk but nothing has
 been built yet this session, `index.ts` shows the cached graph immediately
-(no recompute), then runs two steps in the background: `handleSyncComplete()`
-to catch up on anything that changed since the cache was written, and then,
-separately, a check for any semantic edge still missing a Pass B label. If
-LLM enrichment is enabled and the cached graph has any, that check backfills
-them the same way **Retry AI labels** does; see [LLM
-enrichment](llm-enrichment.md#retrying-missing-labels). This background flow is why reopening the panel after restarting Joplin is fast
+(no recompute), then runs three steps in the background
+(`runPostCacheLoadFollowUps`). A failure in one is logged and doesn't stop the
+next.
+
+1. `handleSyncComplete()` catches up on anything that changed since the cache
+   was written.
+2. `reconcileWithVault()` compares the cached notes with the vault's actual list
+   of notes and update times, fetched without bodies (`getNoteVersions()`), and
+   applies any difference. This catches what events can't: changes made while
+   the plugin was off, or a graph write lost when Joplin closed before it
+   finished. If the list can't be read completely, the check is skipped.
+3. A check for any semantic edge still missing a Pass B label. If LLM enrichment
+   is enabled and the graph has any, it backfills them the same way **Retry AI
+   labels** does; see [LLM enrichment](llm-enrichment.md#retrying-missing-labels).
+
+This background flow is why reopening the panel after restarting Joplin is fast
 even for a large vault. A cached graph has no vectors in memory, so the first sweep
 compares against the stored vectors its similar-note connections were built from,
 and only rebuilds when one really changed, instead of embedding the whole vault again
 on every start.
-
-Between those two steps, `reconcileWithVault()` compares the cached notes with the
-vault's actual list of notes and update times, fetched without bodies, and applies
-any difference. This catches what events can't: changes made while the plugin was
-off, or a graph write lost when Joplin closed before it finished.
 
 See [Caching](caching.md) for the cursor and graph cache schema, and
 [Graph model](graph-model.md) for `GraphDiffer`, which produces the patches sent

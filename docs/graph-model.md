@@ -11,10 +11,10 @@ type EdgeType = 'link' | 'tag' | 'semantic';
 
 interface GraphNode {
     id: string;
-    label: string;      // note title, truncated to 64 chars
+    label: string;      // note title, truncated to 64 chars; "(untitled)" if empty
     noteId: string;
-    degree: number;      // total edges touching this node
-    community: number;   // 0 = largest community, see below
+    degree: number;      // edges touching this node, not counting ring edges
+    community: number;   // community number, kept stable between rebuilds; see below
     size: number;         // 1-10, centrality-scaled
     category?: string;    // Pass B topic label, see docs/llm-enrichment.md
     notebookId?: string;  // the notebook the note is in
@@ -28,6 +28,7 @@ interface GraphEdge {
     type: EdgeType;
     tagName?: string;              // comma-separated tag names, only when type === 'tag'
     relationshipLabel?: string;     // Pass B explanation, only ever set on type === 'semantic'
+    score?: number;                 // similarity score, only when type === 'semantic'
     ring?: boolean;                 // a tag too widely used to connect all its notes, see below
 }
 
@@ -38,6 +39,7 @@ interface RenderedEdge extends GraphEdge {
 interface GraphData {
     nodes: Array<{ data: GraphNode }>;
     edges: Array<{ data: RenderedEdge }>;
+    allNotesVeryShort?: boolean;   // every note body is under 20 characters
 }
 ```
 
@@ -50,18 +52,25 @@ reshaping them.
 `EdgeFactory` (`src/services/similarity/EdgeFactory.ts`) creates three kinds
 of edges:
 
-- **Link edges**: one per explicit `:/id` or `joplin://id` link whose target
-  is another note in the current note set, kept in the direction it was
-  authored (`source` is the linking note, `target` the linked one). Two
-  notes that link to each other both ways produce two edges, one per
-  direction; a note linking to the same target twice in its body still
-  produces only one.
+- **Link edges**: one per pair of notes joined by an explicit `:/id` or
+  `joplin://id` link, where the target is another note in the current note
+  set. Links are treated as undirected: two notes that link to each other
+  both ways produce one edge, and `source` and `target` are put in ID order
+  rather than the order the link was written. A note linking to itself is
+  ignored.
 - **Tag edges**: one per pair of notes sharing a tag, with all shared tag
-  names merged onto a single edge (`tagName: "project, urgent"`). Tags
-  shared by more than 20 notes are skipped entirely, since a tag on n notes
-  would otherwise contribute a clique of n·(n-1)/2 edges.
-- **Semantic edges**: one per surviving pair from `SimilarityEngine`, see
-  [Similarity engine](similarity-engine.md).
+  names merged onto a single edge, sorted (`tagName: "project, urgent"`). A
+  tag on n notes would contribute a clique of n*(n-1)/2 edges, so a tag on
+  more than 20 notes (`TAG_CLIQUE_MAX_NOTES`) is connected as a ring
+  instead: its notes are sorted by ID and each is linked to the next 4
+  (`TAG_CAPPED_NEIGHBORS_PER_NOTE`). Those edges carry `ring: true`, since
+  they say nothing about the particular pair they join. An edge stays a ring
+  edge only if every tag on it is a ring tag. Ring edges don't count towards
+  a node's degree, and bounded views drop them first; see [Large
+  vaults](large-vaults.md).
+- **Semantic edges**: one per surviving pair from `SimilarityEngine`, with a
+  positive score, carrying that `score`; see [Similarity
+  engine](similarity-engine.md).
 
 After edges are built, `GraphBuilder` drops any edge referencing a note
 outside the current node set (this matters for the incremental path, where
@@ -74,8 +83,8 @@ enrichment](llm-enrichment.md).
 ## Centrality: node size
 
 `CentralityScorer` (`src/services/graph/CentralityScorer.ts`) maps each
-note's degree (edge count) to a size between 1 and 10. It uses log
-compression rather than linear min-max scaling:
+note's degree (edge count, ring edges excluded) to a size between 1 and 10.
+It uses log compression rather than linear min-max scaling:
 
 ```
 normalized = log1p(degree - min) / log1p(max - min)
@@ -108,12 +117,9 @@ that is both linked and tagged and semantically similar counts for more
 than a coincidental single edge). The library's RNG is seeded
 deterministically (a small xorshift-style generator, not `Math.random`), so
 re-running Louvain on an *unchanged* graph always produces the same
-partition instead of reshuffling colors between panel opens.
-
-**Between rebuilds,** `CommunityIdStabilizer` keeps the numbers steady. Louvain's
-numbering only reflects size order, so one edit could swap two communities and
-recolor every note in them. Each new community instead takes the number of the old
-community it shares the most notes with.
+partition instead of reshuffling colors between panel opens. Notes and edges
+are sorted by ID before they're added, so the result depends only on which
+notes and edges the graph holds, not the order they arrived in.
 
 **Fallback path** (keyword/link grouping) is used when:
 
@@ -124,8 +130,9 @@ community it shares the most notes with.
   as everyone being their own island;
 - Louvain throws.
 
-The fallback groups notes by their most frequent meaningful word (English
-stopwords and words of 3 characters or fewer are ignored), then unions
+The fallback groups notes by their most frequent meaningful word, counting
+the title twice (a short list of common words and words of 3 characters or
+fewer are ignored, and only Latin-script words are read), then unions
 groups that share a direct edge, using a union-find (`DisjointSet`)
 structure. If Louvain's result was merely more fragmented than the fallback
 (not degenerate, just worse) and the fallback isn't itself *collapsed*
@@ -133,13 +140,17 @@ structure. If Louvain's result was merely more fragmented than the fallback
 fallback replaces it.
 
 **Stability:** whichever result wins, community IDs are first renumbered by
-group size, largest first, ties broken by the lowest member note ID. That
-makes community `0` always the biggest community for a *given* note/edge set,
-so re-rendering an unchanged graph never recolors it. That guarantee is
-scoped to a fixed note/edge set: adding or removing notes can shift which
-community is largest and therefore reassign IDs, which is why colors can
-shift as a vault grows even though they hold steady between two opens of an
-unchanged one.
+group size, largest first, ties broken by the lowest member note ID, so an
+unchanged graph always gets the same numbers. On its own that would not
+survive an edit: one change can alter which community is largest, swap two
+numbers and recolor every note in both. So `CommunityIdStabilizer`
+(`src/services/graph/CommunityIdStabilizer.ts`) then matches the new
+communities to the numbers on the graph being shown. Each new community takes
+the number of the old community it shares the most notes with; communities
+with no match take the lowest unused numbers. The stabilizer is seeded from
+every committed graph, including one loaded from the cache, so colors also
+carry over between sessions. A community can still change color when it splits
+or merges with another, since its notes then really are in a different group.
 
 ## Diffing: `GraphDiffer`
 

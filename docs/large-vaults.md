@@ -26,8 +26,9 @@ The positions of a notebook's main view are saved in SQLite (`layout_cache`), fo
 30 most recent, so reopening it needs no new layout; connections and tag-filtered
 views are kept in memory only, for the last 20. When a graph changes, notes already on screen keep their exact
 positions and new notes are placed beside what they connect to. A fresh layout runs
-when a change adds more than 30% of a view's edges, such as when semantic edges first
-arrive, so the layout reflects them. If a layout ever fails, notes are placed in a
+when a change adds more than 30% of a view's edges (and more than 10), such as when
+semantic edges first arrive, so the layout reflects them. One also runs when fewer
+than half of the view's notes already have a position. If a layout ever fails, notes are placed in a
 grid, so the graph still appears.
 
 `src/ui/graph-view.guard.test.ts` fails if a layout ever finds its way back into
@@ -111,5 +112,13 @@ npm run perf:panel -- --notes=10500 --ai
 headless browser, and reports every block of the panel's thread. It fails if any
 block is over 200 ms, apart from one-off actions marked `*` in its report, such as
 exporting, where a brief pause is expected. It takes a few minutes and doesn't need
-Joplin installed. It can't catch problems specific to Joplin itself, so also try a
-change by hand on a large vault.
+Joplin installed, but it does need Chrome, Chromium or Edge. It can't catch problems
+specific to Joplin itself, so also try a change by hand on a large vault.
+
+| Option | Default | Effect |
+|---|---|---|
+| `--notes=N` | `10500` | Size of the generated vault. |
+| `--ai` | off | Turns on AI analysis, with generated embedding vectors. |
+| `--latency=MS` | `1` | Delay added to every fake Joplin API call. |
+| `--browser=PATH` | found automatically | The browser to run the panel in. The `BROWSER` environment variable works too. |
+| `--out=DIR` | a new temporary folder | Where the report is written. |
